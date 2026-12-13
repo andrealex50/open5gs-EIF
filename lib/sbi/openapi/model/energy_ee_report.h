@@ -25,6 +25,8 @@ typedef struct OpenAPI_energy_ee_report_s {
     char *subsc_set_id;
     char *time_stamp;
     struct OpenAPI_energy_info_s *energy_info;
+    /* Non-standard, optional: provenance of the value (x-energyMeta), carried unchanged */
+    cJSON *x_energy_meta;
 } OpenAPI_energy_ee_report_t;
 
 OpenAPI_energy_ee_report_t *OpenAPI_energy_ee_report_create(

@@ -18,6 +18,7 @@ OpenAPI_energy_ee_report_t *OpenAPI_energy_ee_report_create(
     energy_ee_report_local_var->subsc_set_id = subsc_set_id;
     energy_ee_report_local_var->time_stamp = time_stamp;
     energy_ee_report_local_var->energy_info = energy_info;
+    energy_ee_report_local_var->x_energy_meta = NULL;
 
     return energy_ee_report_local_var;
 }
@@ -40,6 +41,10 @@ void OpenAPI_energy_ee_report_free(OpenAPI_energy_ee_report_t *energy_ee_report)
     if (energy_ee_report->energy_info) {
         OpenAPI_energy_info_free(energy_ee_report->energy_info);
         energy_ee_report->energy_info = NULL;
+    }
+    if (energy_ee_report->x_energy_meta) {
+        cJSON_Delete(energy_ee_report->x_energy_meta);
+        energy_ee_report->x_energy_meta = NULL;
     }
     ogs_free(energy_ee_report);
 }
@@ -92,6 +97,15 @@ cJSON *OpenAPI_energy_ee_report_convertToJSON(OpenAPI_energy_ee_report_t *energy
     if (item->child == NULL) {
         ogs_error("OpenAPI_energy_ee_report_convertToJSON() failed [energy_info]");
         goto end;
+    }
+
+    if (energy_ee_report->x_energy_meta) {
+        cJSON *meta = cJSON_Duplicate(energy_ee_report->x_energy_meta, 1);
+        if (!meta || !cJSON_AddItemToObject(item, "x-energyMeta", meta)) {
+            ogs_error("OpenAPI_energy_ee_report_convertToJSON() failed [x_energy_meta]");
+            if (meta) cJSON_Delete(meta);
+            goto end;
+        }
     }
     }
 
@@ -155,6 +169,12 @@ OpenAPI_energy_ee_report_t *OpenAPI_energy_ee_report_parseFromJSON(cJSON *energy
         ogs_strdup(time_stamp->valuestring),
         energy_info ? energy_info_local_nonprim : NULL
     );
+
+    {
+        cJSON *meta = cJSON_GetObjectItemCaseSensitive(energy_ee_reportJSON, "x-energyMeta");
+        if (meta && energy_ee_report_local_var)
+            energy_ee_report_local_var->x_energy_meta = cJSON_Duplicate(meta, 1);
+    }
 
     return energy_ee_report_local_var;
 end:

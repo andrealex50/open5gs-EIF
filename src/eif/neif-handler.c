@@ -34,7 +34,7 @@
 #define EIF_ENERGY_COLLECTOR_DEFAULT_PORT 8088
 #define EIF_ENERGY_COLLECTOR_DEFAULT_PATH "/energy/v1/report"
 #define EIF_ENERGY_COLLECTOR_DEFAULT_TIMEOUT_SEC 2
-#define EIF_ENERGY_COLLECTOR_BUFFER_SIZE 8192
+#define EIF_ENERGY_COLLECTOR_BUFFER_SIZE 65536
 #define EIF_DEFAULT_REPORT_PERIOD_SEC 5
 
 typedef struct eif_notification_context_s {
@@ -105,6 +105,20 @@ static int eif_energy_collector_timeout_sec(void)
     return eif_env_int(
             "EIF_ENERGY_COLLECTOR_TIMEOUT_SEC",
             EIF_ENERGY_COLLECTOR_DEFAULT_TIMEOUT_SEC, 1, 60);
+}
+
+/* Lag of the periodic report window behind "now" (s): measurements reach the collector
+ * after the window closes, so the window reported at t is [t-lag-period, t-lag). 0 = none. */
+static int eif_report_delay_sec(void)
+{
+    return eif_env_int("EIF_REPORT_DELAY_SEC", 0, 0, 3600);
+}
+
+/* Optional: copy the collector's provenance ("attribution") into each report as x-energyMeta,
+ * and send a report without energyInfo when the collector abstained. */
+static bool eif_propagate_meta(void)
+{
+    return eif_env_int("EIF_PROPAGATE_META", 0, 0, 1) == 1;
 }
 
 static int eif_report_period(OpenAPI_energy_ee_subsc_set_t *subsc_set)
@@ -474,11 +488,16 @@ static char *eif_energy_collector_path(
     return path;
 }
 
-static bool eif_energy_collector_parse_body(const char *body, double *energy)
+/* Returns true with *energy set when the body has a valid energyInfo.energy.
+ * With meta != NULL, *meta receives a copy of the body's "attribution" object (or NULL),
+ * also when the value is missing (abstention). */
+static bool eif_energy_collector_parse_body(
+        const char *body, double *energy, cJSON **meta)
 {
     cJSON *root = NULL;
     cJSON *energy_info = NULL;
     cJSON *energy_item = NULL;
+    cJSON *attribution = NULL;
 
     ogs_assert(body);
     ogs_assert(energy);
@@ -486,6 +505,22 @@ static bool eif_energy_collector_parse_body(const char *body, double *energy)
     root = cJSON_Parse(body);
     if (!root)
         return false;
+
+    if (meta) {
+        attribution = cJSON_GetObjectItemCaseSensitive(root, "attribution");
+        *meta = attribution ? cJSON_Duplicate(attribution, 1) : NULL;
+        if (*meta) {
+            cJSON *src = cJSON_GetObjectItemCaseSensitive(root, "source");
+            cJSON *start = cJSON_GetObjectItemCaseSensitive(root, "start");
+            cJSON *end = cJSON_GetObjectItemCaseSensitive(root, "end");
+            if (cJSON_IsString(src))
+                cJSON_AddStringToObject(*meta, "source", src->valuestring);
+            if (cJSON_IsString(start))
+                cJSON_AddStringToObject(*meta, "windowStart", start->valuestring);
+            if (cJSON_IsString(end))
+                cJSON_AddStringToObject(*meta, "windowEnd", end->valuestring);
+        }
+    }
 
     energy_info = cJSON_GetObjectItemCaseSensitive(root, "energyInfo");
     if (energy_info)
@@ -550,7 +585,7 @@ cleanup:
     return false;
 }
 
-static bool eif_energy_collector_fetch(char *path, double *energy)
+static bool eif_energy_collector_fetch(char *path, double *energy, cJSON **meta)
 {
     int fd = -1, status = 0;
     ssize_t sent = 0, n = 0;
@@ -646,7 +681,7 @@ static bool eif_energy_collector_fetch(char *path, double *energy)
     }
     body += 4;
 
-    if (!eif_energy_collector_parse_body(body, energy)) {
+    if (!eif_energy_collector_parse_body(body, energy, meta)) {
         ogs_warn("Energy Collector response has no energyInfo.energy");
         return false;
     }
@@ -656,7 +691,7 @@ static bool eif_energy_collector_fetch(char *path, double *energy)
 
 static bool eif_energy_from_collector(
         OpenAPI_energy_ee_subsc_set_t *subsc_set, char *start, char *end,
-        double *energy)
+        double *energy, cJSON **meta)
 {
     char *path = NULL;
 
@@ -668,7 +703,7 @@ static bool eif_energy_from_collector(
         return false;
     }
 
-    if (eif_energy_collector_fetch(path, energy)) {
+    if (eif_energy_collector_fetch(path, energy, meta)) {
         ogs_debug("Energy Collector returned energy [%f] for target [%s]",
                 *energy, subsc_set->supi ?
                     subsc_set->supi : subsc_set->gpsi);
@@ -1009,6 +1044,9 @@ void eif_timer_notify_handler(eif_event_t *e)
                 char *start = NULL, *end = NULL;
                 OpenAPI_energy_ee_report_t *report = NULL;
                 double collector_energy = 0;
+                cJSON *meta = NULL;
+                bool have_energy = false;
+                int delay = eif_report_delay_sec();
 
                 if (!state) {
                     state = eif_report_state_add(
@@ -1030,14 +1068,20 @@ void eif_timer_notify_handler(eif_event_t *e)
                         ogs_time_from_sec(EIF_DEFAULT_REPORT_PERIOD_SEC);
                 } else {
                     start = ogs_sbi_gmtime_string(
-                            now - ogs_time_from_sec(report_period));
-                    end = ogs_sbi_gmtime_string(now);
+                            now - ogs_time_from_sec(report_period + delay));
+                    end = ogs_sbi_gmtime_string(now - ogs_time_from_sec(delay));
                     state->next_report_at = now +
                         ogs_time_from_sec(report_period);
                 }
 
-                if (!eif_energy_from_collector(
-                            subsc_set, start, end, &collector_energy)) {
+                have_energy = eif_energy_from_collector(
+                        subsc_set, start, end, &collector_energy,
+                        eif_propagate_meta() ? &meta : NULL);
+                if (!have_energy && meta) {
+                    /* Abstention with provenance: report without energyInfo */
+                    ogs_info("EIF notify report without energyInfo (collector abstained): subId [%s] set [%s]",
+                            sess->sub_id, map->key);
+                } else if (!have_energy) {
                     ogs_warn("EIF notify report skipped: no valid energyInfo.energy for notifUri [%s] subId [%s] event [%s] supi [%s]",
                             sess->energy_ee_subsc->notif_uri,
                             sess->sub_id,
@@ -1048,12 +1092,13 @@ void eif_timer_notify_handler(eif_event_t *e)
                     continue;
                 }
 
-                if (subsc_set->enrg_rep_thres &&
+                if (have_energy && subsc_set->enrg_rep_thres &&
                         collector_energy <
                             subsc_set->enrg_rep_thres->energy_consumption) {
                     ogs_debug("EIF energy threshold not reached: subId [%s] set [%s] energy [%f] threshold [%f]",
                             sess->sub_id, map->key, collector_energy,
                             subsc_set->enrg_rep_thres->energy_consumption);
+                    if (meta) cJSON_Delete(meta);
                     ogs_free(start);
                     ogs_free(end);
                     continue;
@@ -1069,21 +1114,25 @@ void eif_timer_notify_handler(eif_event_t *e)
                  * so energyReportTimeStamp is left unset. */
                 report->time_stamp = ogs_sbi_gmtime_string(now);
                 ogs_assert(report->time_stamp);
-                report->energy_info = ogs_calloc(1, sizeof(*report->energy_info));
-                ogs_assert(report->energy_info);
-                report->energy_info->energy_consumption = collector_energy;
+                if (have_energy) {
+                    report->energy_info = ogs_calloc(1, sizeof(*report->energy_info));
+                    ogs_assert(report->energy_info);
+                    report->energy_info->energy_consumption = collector_energy;
+                }
+                report->x_energy_meta = meta; /* owned by the report (NULL if not propagated) */
 
                 state->reports_sent++;
                 if (subsc_set->rep_time_win)
                     state->time_window_complete = true;
 
-                ogs_info("EIF notify report: notifUri [%s] subId [%s] event [%s] supi [%s] energyInfo.energy [%f]",
+                ogs_info("EIF notify report: notifUri [%s] subId [%s] event [%s] supi [%s] energyInfo.energy [%f]%s",
                         sess->energy_ee_subsc->notif_uri,
                         sess->sub_id,
                         OpenAPI_energy_ee_event_ToString(subsc_set->event),
                         subsc_set->supi ? subsc_set->supi : "",
                         report->energy_info ?
-                            report->energy_info->energy_consumption : 0);
+                            report->energy_info->energy_consumption : 0,
+                        report->energy_info ? "" : " (absent: abstention)");
 
                 OpenAPI_list_add(list, report);
 
