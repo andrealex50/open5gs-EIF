@@ -98,6 +98,7 @@ cJSON *OpenAPI_energy_ee_report_convertToJSON(OpenAPI_energy_ee_report_t *energy
         ogs_error("OpenAPI_energy_ee_report_convertToJSON() failed [energy_info]");
         goto end;
     }
+    }
 
     if (energy_ee_report->x_energy_meta) {
         cJSON *meta = cJSON_Duplicate(energy_ee_report->x_energy_meta, 1);
@@ -106,7 +107,6 @@ cJSON *OpenAPI_energy_ee_report_convertToJSON(OpenAPI_energy_ee_report_t *energy
             if (meta) cJSON_Delete(meta);
             goto end;
         }
-    }
     }
 
 end:
