@@ -22,6 +22,7 @@
 #include "fd-path.h"
 #include "pfcp-path.h"
 #include "sbi-path.h"
+#include "upf-pref.h"
 #include "s5c-handler.h"
 #include "gn-handler.h"
 #include "gx-handler.h"
@@ -501,6 +502,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         }
 
         SWITCH(sbi_message.h.service.name)
+        CASE(SMF_UPF_PREF_SERVICE_NAME)
+            smf_upf_pref_handle_request(stream, &sbi_message, sbi_request);
+            break;
+
         CASE(OGS_SBI_SERVICE_NAME_NNRF_NFM)
 
             SWITCH(sbi_message.h.resource.component[0])

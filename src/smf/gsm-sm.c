@@ -2649,6 +2649,33 @@ void smf_gsm_state_wait_pfcp_deletion(ogs_fsm_t *s, smf_event_t *e)
                     }
 
                     OGS_FSM_TRAN(s, smf_gsm_state_wait_5gc_n1_n2_release);
+                } else if (trigger == OGS_PFCP_DELETE_TRIGGER_SMF_RELOCATION) {
+                    /*
+                     * Testbed UPF relocation (upf-pref.c): the N4 session at
+                     * the old UPF is already deleted (TS 23.502 4.3.4.2 step
+                     * 2 before step 3), so a quick re-establishment by the UE
+                     * cannot leave a stale session behind. Now ask the UE to
+                     * release and re-establish with 5GSM cause #39.
+                     */
+                    smf_n1_n2_message_transfer_param_t param;
+
+                    memset(&param, 0, sizeof(param));
+                    param.state =
+                        SMF_UE_OR_NETWORK_REQUESTED_PDU_SESSION_RELEASE;
+                    sess->pti = OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED;
+                    param.n1smbuf = gsm_build_pdu_session_release_command(
+                        sess, OGS_5GSM_CAUSE_REACTIVATION_REQUESTED);
+                    ogs_assert(param.n1smbuf);
+                    param.n2smbuf =
+                        ngap_build_pdu_session_resource_release_command_transfer(
+                            sess, SMF_NGAP_STATE_DELETE_TRIGGER_SMF_INITIATED,
+                            NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
+                    ogs_assert(param.n2smbuf);
+
+                    smf_namf_comm_send_n1_n2_message_transfer(
+                            sess, NULL, &param);
+
+                    OGS_FSM_TRAN(s, smf_gsm_state_wait_5gc_n1_n2_release);
                 } else {
                     ogs_fatal("Unknown trigger [%d]", trigger);
                     ogs_assert_if_reached();

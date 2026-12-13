@@ -2932,6 +2932,10 @@ static int parse_json(ogs_sbi_message_t *message,
             END
             break;
 
+        CASE("nsmf-upfpref")
+            /* Local testbed service: SMF parses the raw body itself */
+            break;
+
         CASE(OGS_SBI_SERVICE_NAME_NEIF_EVENTEXPOSURE)
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS) 

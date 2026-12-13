@@ -20,6 +20,7 @@
 #include "context.h"
 #include "gtp-path.h"
 #include "pfcp-path.h"
+#include "upf-pref.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -106,6 +107,8 @@ void smf_context_init(void)
     self.n1n2message_hash = ogs_hash_make();
     ogs_assert(self.n1n2message_hash);
 
+    smf_upf_pref_init();
+
     context_initialized = 1;
 }
 
@@ -115,6 +118,8 @@ void smf_context_final(void)
 
     ogs_gtp_node_t *gnode = NULL, *next_gnode = NULL;
     ogs_assert(context_initialized == 1);
+
+    smf_upf_pref_final();
 
     smf_ue_remove_all();
 
@@ -1234,6 +1239,14 @@ void smf_sess_select_upf(smf_sess_t *sess)
             ogs_list_last(&ogs_pfcp_self()->pfcp_peer_list);
 
     if (ogs_pfcp_self()->pfcp_node) {
+        ogs_pfcp_node_t *preferred = smf_upf_pref_select(sess);
+        if (preferred) {
+            /* Local per-UE preference (upf-pref.c) bypasses round robin
+             * without moving the round-robin cursor. */
+            OGS_SETUP_PFCP_NODE(sess, preferred);
+            return;
+        }
+
         /* setup GTP session with selected UPF */
         ogs_pfcp_self()->pfcp_node =
             selected_upf_node(ogs_pfcp_self()->pfcp_node, sess);
